@@ -117,4 +117,4 @@ Prompt used:
 
 ## License
 
-This project is for internal / personal use.
+This project is licensed under the [MIT License](LICENSE).

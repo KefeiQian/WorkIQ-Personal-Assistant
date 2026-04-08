@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from contextlib import AsyncExitStack
 
@@ -83,6 +84,31 @@ class WorkIQClient:
                 logger.warning(f"Reconnection attempt {attempt + 1} failed: {e}")
         raise ConnectionError("Failed to reconnect to WorkIQ MCP after 3 attempts")
 
+    @staticmethod
+    def _extract_response(result) -> str:
+        """Extract the human-readable response text from an MCP tool result.
+
+        The WorkIQ MCP tool may return a JSON string with a 'response' key
+        (e.g. {"response": "...", "conversationId": "..."}).  We unwrap that
+        so the caller gets plain text instead of raw JSON.
+        """
+        if not result.content:
+            return "No response from WorkIQ."
+
+        parts: list[str] = []
+        for block in result.content:
+            if hasattr(block, "text"):
+                text = block.text
+                try:
+                    parsed = json.loads(text)
+                    if isinstance(parsed, dict) and "response" in parsed:
+                        text = parsed["response"]
+                except (json.JSONDecodeError, TypeError):
+                    pass
+                parts.append(text)
+
+        return "\n".join(parts) if parts else "No response from WorkIQ."
+
     async def ask(self, question: str) -> str:
         """Send a question to WorkIQ and return the response."""
         async with self._lock:
@@ -92,16 +118,9 @@ class WorkIQClient:
             try:
                 result = await asyncio.wait_for(
                     self._session.call_tool("ask_work_iq", {"question": question}),
-                    timeout=30.0,
+                    timeout=300.0,
                 )
-                # Extract text content from the result
-                if result.content:
-                    parts = []
-                    for block in result.content:
-                        if hasattr(block, "text"):
-                            parts.append(block.text)
-                    return "\n".join(parts) if parts else "No response from WorkIQ."
-                return "No response from WorkIQ."
+                return self._extract_response(result)
             except asyncio.TimeoutError:
                 logger.error("WorkIQ request timed out after 30s")
                 raise TimeoutError("WorkIQ is taking too long to respond. Please try again.")
@@ -113,15 +132,9 @@ class WorkIQClient:
                     # Retry once after reconnect
                     result = await asyncio.wait_for(
                         self._session.call_tool("ask_work_iq", {"question": question}),
-                        timeout=30.0,
+                        timeout=300.0,
                     )
-                    if result.content:
-                        parts = []
-                        for block in result.content:
-                            if hasattr(block, "text"):
-                                parts.append(block.text)
-                        return "\n".join(parts) if parts else "No response from WorkIQ."
-                    return "No response from WorkIQ."
+                    return self._extract_response(result)
                 except Exception as retry_err:
                     raise ConnectionError(f"WorkIQ request failed after reconnect: {retry_err}")
 
